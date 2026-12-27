@@ -15,6 +15,12 @@ const app = express();
 // Security: disable Express signature header
 app.disable("x-powered-by");
 
+// Behind reverse proxies (e.g. Render), trust configured proxy hops so req.ip
+// and express-rate-limit handle X-Forwarded-For accurately.
+if (CONFIG.trustProxy !== false) {
+  app.set("trust proxy", CONFIG.trustProxy);
+}
+
 // CORS & Origin guard: reject disallowed browser origins before any route or upload parsing.
 // Requests with no Origin header (e.g. eval runner, curl) are allowed.
 app.use((req, res, next) => {

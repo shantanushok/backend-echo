@@ -492,8 +492,13 @@ describe("server error handling and reliability", () => {
         SARVAM_BASE_URL: `http://127.0.0.1:${MOCK_PORT}`,
         SARVAM_API_KEY: "test-key-offline",
         ECHO_API_TOKEN: "secret-echo-token-123",
+        TRUST_PROXY: "1",
       },
       stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderrBuf = "";
+    proc.stderr?.on("data", (chunk: Buffer) => {
+      stderrBuf += chunk.toString("utf8");
     });
     try {
       let ready = false;
@@ -538,10 +543,12 @@ describe("server error handling and reliability", () => {
         headers: {
           "Content-Type": "application/json",
           Authorization: "Bearer secret-echo-token-123",
+          "X-Forwarded-For": "203.0.113.10",
         },
         body: JSON.stringify({ task: "code", tab: { host: "youtube.com", title: "x" } }),
       });
       assert.equal(okAuth.status, 200);
+      assert.equal(stderrBuf.includes("ERR_ERL_"), false);
     } finally {
       proc.kill();
     }

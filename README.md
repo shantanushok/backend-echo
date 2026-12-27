@@ -49,7 +49,18 @@ See [API_JSON_BODIES.md](./API_JSON_BODIES.md) for full request/response shapes:
 | `PORT` | `8787` | Listen port |
 | `EXTENSION_ORIGIN` | *(unset)* | Optional exact `chrome-extension://<id>` CORS lock |
 | `ECHO_API_TOKEN` | *(unset)* | Optional Bearer secret required on `/api/*` (except `/api/health`) |
+| `TRUST_PROXY` | `false` (`1` when `RENDER=true`) | Trusted reverse-proxy hop count for `X-Forwarded-For` / rate limiting |
 | `SARVAM_BASE_URL` | `https://api.sarvam.ai` | Upstream Sarvam base URL |
+
+## Deploy on Render
+
+Includes a [render.yaml](./render.yaml) Blueprint:
+- **Build Command:** `npm ci --include=dev && npm run build` (`--include=dev` keeps TypeScript available under `NODE_ENV=production`)
+- **Start Command:** `npm start`
+- **Health Check Path:** `/api/health`
+- **Required env var:** `SARVAM_API_KEY` (set in Render; `HOST=0.0.0.0`, `TRUST_PROXY=1`, and `NODE_VERSION=22.16.0` are preconfigured)
+- **Optional env vars:** `EXTENSION_ORIGIN` (lock CORS to your unpacked extension ID) and `ECHO_API_TOKEN` (note: keep unset while the Chrome extension sends no Bearer header)
+- **Free plan note:** Render free web services spin down after 15 minutes idle (~30–50s cold start on the next request).
 
 ## Origin & changes
 

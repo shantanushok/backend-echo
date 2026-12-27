@@ -1,11 +1,23 @@
 import "dotenv/config";
 
+function parseTrustProxy(): number | false {
+  const raw = process.env.TRUST_PROXY?.trim().toLowerCase();
+  if (raw) {
+    if (raw === "true") return 1;
+    if (raw === "false") return false;
+    const hops = Number(raw);
+    if (Number.isInteger(hops) && hops >= 0) return hops === 0 ? false : hops;
+  }
+  return process.env.RENDER === "true" ? 1 : false;
+}
+
 export const CONFIG = {
   host: process.env.HOST || "127.0.0.1",
   port: Number.isFinite(Number(process.env.PORT)) && Number(process.env.PORT) > 0 ? Number(process.env.PORT) : 8787,
   sarvamBaseUrl: (process.env.SARVAM_BASE_URL || "https://api.sarvam.ai").replace(/\/+$/, ""),
   extensionOrigin: process.env.EXTENSION_ORIGIN || "",
   apiToken: process.env.ECHO_API_TOKEN?.trim() || "",
+  trustProxy: parseTrustProxy(),
 
   // Model IDs (verified against Sarvam API docs 2026-12-24)
   models: {
