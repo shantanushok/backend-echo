@@ -1,0 +1,136 @@
+import crypto from "node:crypto";
+import express from "express";
+import rateLimit from "express-rate-limit";
+import multer from "multer";
+import { UnsupportedAudioError } from "./audio.js";
+import { CONFIG, isSarvamConfigured } from "./config.js";
+import { classifyRouter } from "./routes/classify.js";
+import { healthRouter } from "./routes/health.js";
+import { judgeRouter } from "./routes/judge.js";
+import { openingRouter } from "./routes/opening.js";
+import { voiceRouter } from "./routes/voice.js";
+
+const app = express();
+
+// Security: disable Express signature header
+app.disable("x-powered-by");
+
+// CORS & Origin guard: reject disallowed browser origins before any route or upload parsing.
+// Requests with no Origin header (e.g. eval runner, curl) are allowed.
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin) {
+    const isExtensionOrigin = origin.startsWith("chrome-extension://");
+    const isLocalhostOrigin =
+      origin.startsWith("http://localhost:") || origin.startsWith("http://127.0.0.1:");
+    const isMutatingVoiceRoute =
+      (req.path === "/api/voice" || req.path.startsWith("/api/voice/")) &&
+      (req.method === "POST" || req.method === "DELETE") &&
+      req.path !== "/api/voice/preview";
+
+    const allowOrigin = CONFIG.extensionOrigin
+      ? origin === CONFIG.extensionOrigin
+      : isExtensionOrigin || (isLocalhostOrigin && !isMutatingVoiceRoute);
+
+    if (!allowOrigin) {
+      res.status(403).json({ error: "Origin not allowed" });
+      return;
+    }
+
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Methods", "GET,POST,DELETE,OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  }
+
+  if (req.method === "OPTIONS") {
+    res.status(204).send();
+    return;
+  }
+  next();
+});
+
+// Optional bearer auth when ECHO_API_TOKEN is configured in .env.
+app.use("/api", (req, res, next) => {
+  if (!CONFIG.apiToken || req.path === "/health") {
+    next();
+    return;
+  }
+  const auth = req.headers.authorization ?? "";
+  const supplied = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  const expectedBuf = Buffer.from(CONFIG.apiToken, "utf8");
+  const suppliedBuf = Buffer.from(supplied, "utf8");
+  if (
+    expectedBuf.length === 0 ||
+    expectedBuf.length !== suppliedBuf.length ||
+    !crypto.timingSafeEqual(expectedBuf, suppliedBuf)
+  ) {
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+  next();
+});
+
+// Rate limit per IP
+app.use(
+  "/api",
+  rateLimit({
+    windowMs: CONFIG.rateLimitWindowMs,
+    max: CONFIG.rateLimitMaxRequests,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "Too many requests" },
+  })
+);
+
+app.use(express.json({ limit: "256kb" }));
+
+app.use("/api/health", healthRouter);
+app.use("/api/voice", voiceRouter);
+app.use("/api/classify", classifyRouter);
+app.use("/api/opening", openingRouter);
+app.use("/api/judge", judgeRouter);
+
+// Error handler (body-parser, upload validation, and multer errors)
+app.use(
+  (
+    err: unknown,
+    _req: express.Request,
+    res: express.Response,
+    _next: express.NextFunction
+  ) => {
+    if (err instanceof UnsupportedAudioError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    if (err instanceof multer.MulterError) {
+      if (err.code === "LIMIT_FILE_SIZE") {
+        res.status(413).json({ error: "Audio file exceeds 10 MB limit" });
+        return;
+      }
+      res.status(400).json({ error: "Upload error" });
+      return;
+    }
+    const bodyErr = err as { status?: number; type?: string } | null;
+    if (bodyErr?.type === "entity.parse.failed" || bodyErr?.status === 400) {
+      res.status(400).json({ error: "Invalid JSON body" });
+      return;
+    }
+    if (bodyErr?.type === "entity.too.large" || bodyErr?.status === 413) {
+      res.status(413).json({ error: "Request body exceeds 256 KB limit" });
+      return;
+    }
+    res.status(500).json({ error: "Internal server error" });
+  }
+);
+
+app.listen(CONFIG.port, CONFIG.host, () => {
+  console.info(
+    `[echo-server] listening on http://${CONFIG.host}:${CONFIG.port} (sarvamConfigured=${isSarvamConfigured()})`
+  );
+  if (!CONFIG.extensionOrigin) {
+    console.warn(
+      "[echo-server] EXTENSION_ORIGIN is not set; allowing any chrome-extension:// origin. Set EXTENSION_ORIGIN in server/.env to lock down access."
+    );
+  }
+});
