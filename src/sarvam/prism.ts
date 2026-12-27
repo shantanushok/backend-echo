@@ -246,16 +246,21 @@ export async function judgeExcuseWithPrism(params: {
   pWeak: number;
   pRepeated: number;
 }> {
-  const prevTexts = filterRealExcuses(params.previousExcuses).slice(-10);
-  const firstExcuse = params.round === 2 ? params.firstExcuse?.trim() : undefined;
-  const probeQuestion = params.round === 2 ? params.probeQuestion?.trim() : undefined;
+  const prevTexts = filterRealExcuses(params.previousExcuses)
+    .map((text) => sanitizeField(text, 1000))
+    .filter((text) => text.length > 0)
+    .slice(-10);
+  const firstExcuse =
+    params.round === 2 ? sanitizeField(params.firstExcuse, 1000) || undefined : undefined;
+  const probeQuestion =
+    params.round === 2 ? sanitizeField(params.probeQuestion, 1000) || undefined : undefined;
   const hasRound2Context = Boolean(firstExcuse || probeQuestion);
 
   const state: Record<string, unknown> = {
-    task: params.task,
-    host: params.tab.host,
-    page_title: params.tab.title,
-    excuse: params.excuse,
+    task: sanitizeField(params.task, 300),
+    host: sanitizeField(params.tab.host, 255),
+    page_title: sanitizeField(params.tab.title, 256),
+    excuse: sanitizeField(params.excuse, 1000),
     previous_excuses: prevTexts,
     round: params.round,
   };

@@ -44,7 +44,7 @@ export const CONFIG = {
 export function getSarvamApiKey(): string {
   const key = process.env.SARVAM_API_KEY?.trim();
   if (!key || key === "your_sarvam_api_key_here") {
-    throw new Error("SARVAM_API_KEY is not configured in server/.env");
+    throw new Error("SARVAM_API_KEY is not configured in .env");
   }
   return key;
 }

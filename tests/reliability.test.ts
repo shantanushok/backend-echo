@@ -446,7 +446,39 @@ describe("server error handling and reliability", () => {
     assert.equal(lastPrismState.page_title, "Cat video");
   });
 
-  test("ECHO_API_TOKEN enforces Bearer auth while keeping /api/health open", async () => {
+  test("judgeExcuseWithPrism sanitizes control and bidi chars across all text fields", async () => {
+    const jForm = new FormData();
+    jForm.append("task", "Finish\u0000 report\u202E");
+    jForm.append(
+      "tab",
+      JSON.stringify({ host: "youtube.com\u2066", title: "Docs\n\u202E Video" })
+    );
+    jForm.append("round", "2");
+    jForm.append("voiceSource", "bulbul");
+    jForm.append("speaker", "shubh");
+    jForm.append("typedExcuse", "Checking\tAPI\u202E docs");
+    jForm.append("firstExcuse", "Need\u0007 reference\u2069");
+    jForm.append("probeQuestion", "Which\u202B section?\u0000");
+    jForm.append(
+      "history",
+      JSON.stringify([
+        { at: 1, text: "Earlier\u202E excuse\nline", host: "youtube.com", verdict: "probe" },
+        { at: 2, text: "\u0000\u202E", host: "youtube.com", verdict: "reject" },
+      ])
+    );
+
+    const res = await fetch(`${SERVER_URL}/api/judge`, { method: "POST", body: jForm });
+    assert.equal(res.status, 200);
+    assert.equal(lastPrismState.task, "Finish report");
+    assert.equal(lastPrismState.host, "youtube.com");
+    assert.equal(lastPrismState.page_title, "Docs Video");
+    assert.equal(lastPrismState.excuse, "Checking API docs");
+    assert.equal(lastPrismState.first_excuse, "Need reference");
+    assert.equal(lastPrismState.probe_question, "Which section?");
+    assert.deepEqual(lastPrismState.previous_excuses, ["Earlier excuse line"]);
+  });
+
+  test("ECHO_API_TOKEN enforces Bearer auth while keeping /api/health and /api/health/ open and rate-limiting 401s", async () => {
     const authPort = 18893;
     const authUrl = `http://127.0.0.1:${authPort}`;
     const tsxCli = resolve(process.cwd(), "node_modules/tsx/dist/cli.mjs");
@@ -479,12 +511,17 @@ describe("server error handling and reliability", () => {
       }
       assert.equal(ready, true);
 
+      const healthSlash = await fetch(`${authUrl}/api/health/`);
+      assert.equal(healthSlash.status, 200);
+
       const noAuth = await fetch(`${authUrl}/api/classify`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ task: "code", tab: { host: "youtube.com", title: "x" } }),
       });
       assert.equal(noAuth.status, 401);
+      assert.ok(noAuth.headers.get("ratelimit-limit"));
+      assert.ok(noAuth.headers.get("ratelimit-remaining"));
 
       const wrongAuth = await fetch(`${authUrl}/api/classify`, {
         method: "POST",

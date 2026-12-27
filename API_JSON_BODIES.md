@@ -1,32 +1,49 @@
-# Backend API JSON Bodies (`server/`)
+# Backend API JSON Bodies (`backend-echo`)
 
-Extracted from the Express backend in `server/src/`.
+Extracted from the Express backend in `src/`.
 
-- **Default Base URL:** `http://127.0.0.1:8787` (`HOST` / `PORT` in `server/src/config.ts`)
+- **Default Base URL:** `http://127.0.0.1:8787` (`HOST` / `PORT` in `src/config.ts`)
 - **JSON body limit:** `256kb` (`express.json({ limit: "256kb" })`)
 - **File upload limit (`multer`):** `10 MB` (`10 * 1024 * 1024` bytes), max `1` file, field name `file`
-- **Rate limit (`/api`):** `180` requests per `60000 ms` per IP (`standardHeaders: true`, `legacyHeaders: false`)
+- **Audio upload validation (`src/audio.ts`):** checks MIME type in `audioFileFilter` and leading magic bytes in `isLikelyAudioBuffer` (WAV, AIFF/AIFC, WebM/EBML, Ogg, FLAC, MP3 ID3/frame sync, ADTS AAC, MP4/M4A, AMR)
+- **Rate limit (`/api`):** `180` requests per `60000 ms` per IP (`standardHeaders: true`, `legacyHeaders: false`); runs **before** Bearer auth so unauthenticated `401` responses are also rate-limited
+- **Optional Bearer auth (`ECHO_API_TOKEN`):** when set in `.env`, all `/api/*` routes except `/api/health` and `/api/health/` (case-insensitive) require `Authorization: Bearer <ECHO_API_TOKEN>`
+- **`X-Powered-By` header:** disabled (`app.disable("x-powered-by")`)
 
 ## Endpoints Overview
 
 | Method | Path | Request Type | Source File |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/health` | None | `server/src/routes/health.ts` |
-| `GET` | `/api/voice/defaults` | None | `server/src/routes/voice.ts` |
-| `POST` | `/api/voice/preview` | `application/json` | `server/src/routes/voice.ts` |
-| `POST` | `/api/voice` | `multipart/form-data` | `server/src/routes/voice.ts` |
-| `DELETE` | `/api/voice/:id` | Path param only | `server/src/routes/voice.ts` |
-| `POST` | `/api/classify` | `application/json` | `server/src/routes/classify.ts` |
-| `POST` | `/api/opening` | `application/json` | `server/src/routes/opening.ts` |
-| `POST` | `/api/judge` | `multipart/form-data` (with JSON-encoded string fields) | `server/src/routes/judge.ts` |
+| `GET` | `/api/health` | None | `src/routes/health.ts` |
+| `GET` | `/api/voice/defaults` | None | `src/routes/voice.ts` |
+| `POST` | `/api/voice/preview` | `application/json` | `src/routes/voice.ts` |
+| `POST` | `/api/voice` | `multipart/form-data` | `src/routes/voice.ts` |
+| `DELETE` | `/api/voice/:id` | Path param only | `src/routes/voice.ts` |
+| `POST` | `/api/classify` | `application/json` | `src/routes/classify.ts` |
+| `POST` | `/api/opening` | `application/json` | `src/routes/opening.ts` |
+| `POST` | `/api/judge` | `multipart/form-data` (with JSON-encoded string fields) | `src/routes/judge.ts` |
 
 ---
 
-## Global Middleware & Error JSON Bodies (`server/src/index.ts`)
+## Global Middleware & Error JSON Bodies (`src/index.ts`)
+
+Middleware runs in this order:
+1. CORS & Origin guard
+2. Rate limiter (`/api`)
+3. Optional Bearer auth (`/api`, exempting `/api/health` and `/api/health/`)
+4. `express.json({ limit: "256kb" })`
+5. Route handlers
+6. Global error handler
 
 ### Origin guard — `403 Forbidden`
 
-Returned when an `Origin` header is present and does not match `EXTENSION_ORIGIN` (if set), or does not start with `chrome-extension://`, `http://localhost:`, or `http://127.0.0.1:`. Requests without an `Origin` header are allowed.
+When an `Origin` header is present:
+- If `EXTENSION_ORIGIN` is set in `.env`, only an exact match against `EXTENSION_ORIGIN` is allowed.
+- If `EXTENSION_ORIGIN` is unset:
+  - Any `chrome-extension://` origin is allowed.
+  - Any `http://localhost:*` or `http://127.0.0.1:*` origin is allowed **except** on mutating `/api/voice` routes (`POST /api/voice` and `DELETE /api/voice/:id`; `POST /api/voice/preview` remains allowed).
+- Requests without an `Origin` header (e.g. desktop/mobile clients, eval runner, `curl`) are allowed.
+- Allowed responses set `Access-Control-Allow-Origin`, `Vary: Origin`, `Access-Control-Allow-Methods: GET,POST,DELETE,OPTIONS`, and `Access-Control-Allow-Headers: Content-Type, Authorization`.
 
 ```json
 {
@@ -40,9 +57,32 @@ Returns `204 No Content` with an empty body.
 
 ### Rate limiter (`/api`) — `429 Too Many Requests`
 
+Runs before Bearer auth, so both authenticated and unauthenticated `/api/*` requests receive `RateLimit-*` standard headers and count toward the limit.
+
 ```json
 {
   "error": "Too many requests"
+}
+```
+
+### Optional Bearer auth (`/api`) — `401 Unauthorized`
+
+Returned when `ECHO_API_TOKEN` is configured in `.env`, the path is not `/api/health` or `/api/health/` (case-insensitive), and `Authorization: Bearer <token>` is missing or does not match (compared with `crypto.timingSafeEqual`).
+
+```json
+{
+  "error": "Unauthorized"
+}
+```
+
+### Unsupported audio MIME type (`audioFileFilter`) — `400 Bad Request`
+
+Allowed MIME types: empty/omitted, any `audio/*`, or exact `video/webm`, `video/ogg`, `video/mp4`, `application/octet-stream`, `application/ogg` (parameters such as `;codecs=opus` are stripped before checking).
+
+```json
+{
+  "error": "Unsupported audio MIME type",
+  "code": "UNSUPPORTED_AUDIO"
 }
 ```
 
@@ -66,6 +106,26 @@ For any other `MulterError`:
 }
 ```
 
+### Malformed JSON body — `400 Bad Request`
+
+When `body-parser` fails with `err.type === "entity.parse.failed"` or `err.status === 400`:
+
+```json
+{
+  "error": "Invalid JSON body"
+}
+```
+
+### Oversized JSON body — `413 Payload Too Large`
+
+When `body-parser` fails with `err.type === "entity.too.large"` or `err.status === 413`:
+
+```json
+{
+  "error": "Request body exceeds 256 KB limit"
+}
+```
+
 ### Unhandled error — `500 Internal Server Error`
 
 ```json
@@ -76,7 +136,7 @@ For any other `MulterError`:
 
 ---
 
-## Shared Schemas & Enums (`server/src/schemas.ts`, `server/src/types.ts`)
+## Shared Schemas & Enums (`src/schemas.ts`, `src/types.ts`)
 
 - **`LanguageCode`:**
   `"en-IN" | "hi-IN" | "hinglish" | "bn-IN" | "gu-IN" | "kn-IN" | "ml-IN" | "mr-IN" | "od-IN" | "pa-IN" | "ta-IN" | "te-IN"`
@@ -85,6 +145,7 @@ For any other `MulterError`:
 - **`bulbulSpeaker`** *(trimmed & lowercased)*:
   `"shubh" | "aditya" | "rahul" | "rohan" | "priya" | "ritu" | "neha" | "kavya"`
 - **`voiceId`:** trimmed string, length `3..128`, regex `/^[a-zA-Z0-9_-]+$/`
+- **`ActivityGranularity`:** `"application" | "website" | "tab"`
 - **`TabLabel`:** `"on_task" | "unsure" | "drifting"`
 - **`Verdict`:** `"accept" | "probe" | "reject"`
 - **`TabContext`:**
@@ -92,12 +153,14 @@ For any other `MulterError`:
   {
     "host": "www.youtube.com",
     "title": "Top 10 Funny Fails",
-    "channel": "Comedy Central"
+    "channel": "Comedy Central",
+    "windowTitle": "YouTube - Google Chrome"
   }
   ```
   - `host` *(required)*: trimmed string, length `1..255`
   - `title` *(optional, default `""`)*: trimmed string, max length `500`
   - `channel` *(optional, nullable -> `undefined`)*: trimmed string, max length `200`
+  - `windowTitle` *(optional, nullable -> `undefined`)*: trimmed string, max length `300`
 - **`ExcuseHistoryItem`:**
   ```json
   {
@@ -118,7 +181,8 @@ For any other `MulterError`:
 
 ### 1. `GET /api/health`
 
-**Source:** `server/src/routes/health.ts`
+**Source:** `src/routes/health.ts`  
+*(Exempt from `ECHO_API_TOKEN` Bearer auth on both `/api/health` and `/api/health/`.)*
 
 #### Request Body
 None.
@@ -129,17 +193,26 @@ None.
 ```json
 {
   "ok": true,
-  "sarvamConfigured": true
+  "sarvamConfigured": true,
+  "capabilities": [
+    "granularity",
+    "windowTitle",
+    "judgeFallbackFlag",
+    "cloneFallback",
+    "sttLanguageAdapt",
+    "audioValidation"
+  ]
 }
 ```
 - `ok`: boolean (`true`)
 - `sarvamConfigured`: boolean (`true` if `SARVAM_API_KEY` is set and not `"your_sarvam_api_key_here"`)
+- `capabilities`: string array advertising supported backend features for multi-client negotiation
 
 ---
 
 ### 2. `GET /api/voice/defaults`
 
-**Source:** `server/src/routes/voice.ts`, `server/src/sarvam/bulbul.ts`
+**Source:** `src/routes/voice.ts`, `src/sarvam/bulbul.ts`
 
 #### Request Body
 None.
@@ -167,7 +240,8 @@ None.
 
 ### 3. `POST /api/voice/preview`
 
-**Source:** `server/src/routes/voice.ts` (`previewVoiceBodySchema`)
+**Source:** `src/routes/voice.ts` (`previewVoiceBodySchema`)  
+*(Allowed from `http://localhost:*` / `http://127.0.0.1:*` even when `EXTENSION_ORIGIN` is unset.)*
 
 #### Request Body (`application/json`)
 
@@ -223,16 +297,17 @@ None.
 
 ### 4. `POST /api/voice`
 
-**Source:** `server/src/routes/voice.ts` (`createVoiceBodySchema`)
+**Source:** `src/routes/voice.ts` (`createVoiceBodySchema`)  
+*(Blocked for `http://localhost:*` / `http://127.0.0.1:*` when `EXTENSION_ORIGIN` is unset; allowed for `chrome-extension://` and requests without an `Origin` header.)*
 
 #### Request Body (`multipart/form-data` — not JSON)
 
 | Field | Type | Required | Constraints / Default |
 | :--- | :--- | :--- | :--- |
-| `file` | Binary file | Yes | Non-empty, max `10 MB`; defaults to filename `"voice.wav"`, MIME `"audio/wav"` |
+| `file` | Binary file | Yes | Non-empty, max `10 MB`, must pass `audioFileFilter` and `isLikelyAudioBuffer`; defaults to filename `"voice.wav"`, MIME `"audio/wav"` |
 | `consent` | `string` | Yes | Literal `"true"` (error: `"Voice cloning consent is required"`) |
 | `language` | `LanguageCode` | No | Default: `"en-IN"` |
-| `name` | `string` | No | Trimmed, length `1..100`; defaults upstream to `` `alibi-${Date.now()}` `` |
+| `name` | `string` | No | Trimmed, length `1..100`; defaults upstream to `` `echo-${Date.now()}` `` |
 | `removeBackgroundNoise` | `"true" \| "false" \| boolean` | No | Transformed to boolean; default: `true` |
 
 #### Responses
@@ -263,6 +338,15 @@ None.
 }
 ```
 
+**`400 Bad Request`** *(invalid audio MIME type or magic bytes)*
+```json
+{
+  "error": "Unsupported audio format",
+  "code": "UNSUPPORTED_AUDIO"
+}
+```
+*(Or `"Unsupported audio MIME type"` from `audioFileFilter`.)*
+
 **`429` / `400–599` / `502`** *(upstream `SarvamApiError`)*
 ```json
 {
@@ -284,7 +368,8 @@ None.
 
 ### 5. `DELETE /api/voice/:id`
 
-**Source:** `server/src/routes/voice.ts` (`voiceIdParamSchema`)
+**Source:** `src/routes/voice.ts` (`voiceIdParamSchema`)  
+*(Blocked for `http://localhost:*` / `http://127.0.0.1:*` when `EXTENSION_ORIGIN` is unset; allowed for `chrome-extension://` and requests without an `Origin` header.)*
 
 #### Path Parameters
 - `id`: `voiceId` (trimmed, length `3..128`, regex `/^[a-zA-Z0-9_-]+$/`)
@@ -324,10 +409,11 @@ Empty body. *(Upstream Sarvam statuses `204`, `200`, and `404` all resolve to `2
 
 ### 6. `POST /api/classify`
 
-**Source:** `server/src/routes/classify.ts` (`classifyBodySchema`)
+**Source:** `src/routes/classify.ts` (`classifyBodySchema`)
 
 #### Request Body (`application/json`)
 
+Browser/tab-level example:
 ```json
 {
   "task": "Finish the authentication API refactor",
@@ -339,10 +425,24 @@ Empty body. *(Upstream Sarvam statuses `204`, `200`, and `404` all resolve to `2
 }
 ```
 
+App-level example (Android/Windows desktop):
+```json
+{
+  "task": "Read Flutter documentation",
+  "granularity": "application",
+  "tab": {
+    "host": "chrome.exe",
+    "title": "Google Chrome",
+    "windowTitle": "YouTube - Google Chrome"
+  }
+}
+```
+
 | Field | Type | Required | Constraints / Default |
 | :--- | :--- | :--- | :--- |
 | `task` | `string` | Yes | Trimmed, length `1..300` |
-| `tab` | `TabContext` | Yes | `{ host, title?, channel? }` |
+| `tab` | `TabContext` | Yes | `{ host, title?, channel?, windowTitle? }` |
+| `granularity` | `ActivityGranularity` | No | `"application" \| "website" \| "tab"`; `"application"` switches Prism to the app-level rubric (`app_identifier`, `app_name`, and optional `window_title`) |
 
 #### Responses
 
@@ -360,7 +460,7 @@ Empty body. *(Upstream Sarvam statuses `204`, `200`, and `404` all resolve to `2
 ```
 *(Label rule: `"drifting"` if `pDrift >= 0.65`, else `"on_task"` if `pOnTask >= pUnsure`, else `"unsure"`.)*
 
-**`200 OK`** *(fail-open fallback on any non-429 error)*
+**`200 OK`** *(fail-open fallback on any non-429 error, including invalid/empty Prism probabilities)*
 ```json
 {
   "label": "on_task",
@@ -387,7 +487,7 @@ Empty body. *(Upstream Sarvam statuses `204`, `200`, and `404` all resolve to `2
 
 ### 7. `POST /api/opening`
 
-**Source:** `server/src/routes/opening.ts` (`openingBodySchema`)
+**Source:** `src/routes/opening.ts` (`openingBodySchema`)
 
 #### Request Body (`application/json`)
 
@@ -437,9 +537,9 @@ Example using a cloned voice:
 | :--- | :--- | :--- | :--- |
 | `voiceSource` | `"clone" \| "bulbul"` | No | Inferred as `"bulbul"` if `speaker` is set and `voiceId` is absent; otherwise `"clone"` |
 | `voiceId` | `string` (`voiceId`) | Conditional | Required when resolved `voiceSource === "clone"` |
-| `speaker` | `string` (`bulbulSpeaker`) | Conditional | Required when resolved `voiceSource === "bulbul"` |
+| `speaker` | `string` (`bulbulSpeaker`) | Conditional | Required when resolved `voiceSource === "bulbul"` (also used as backup voice if a clone fails) |
 | `language` | `LanguageCode` | No | Default: `"en-IN"` |
-| `tab` | `TabContext` | Yes | `{ host, title?, channel? }` |
+| `tab` | `TabContext` | Yes | `{ host, title?, channel?, windowTitle? }` |
 | `task` | `string` | No | Trimmed, length `1..300`; default: `"your task"` |
 | `callNumber` | `integer` | No | Range `1..100`; default: `1` |
 | `history` | `ExcuseHistoryItem[]` | No | Max `20` items; default: `[]` |
@@ -455,7 +555,18 @@ Example using a cloned voice:
 }
 ```
 
-**`200 OK`** *(TTS failed with non-429 error)*
+**`200 OK`** *(cloned voice failed with non-429 error; fell back to Bulbul v3)*
+```json
+{
+  "text": "<generated or fallback opening line>",
+  "audioB64": "<base64-encoded WAV audio>",
+  "fallback": false,
+  "fallbackVoice": true
+}
+```
+*(Uses `speaker` if it is a valid Bulbul voice ID, otherwise defaults to `"shubh"`.)*
+
+**`200 OK`** *(TTS failed completely with non-429 error)*
 ```json
 {
   "text": "<generated or fallback opening line>",
@@ -484,13 +595,13 @@ Example using a cloned voice:
 
 ### 8. `POST /api/judge`
 
-**Source:** `server/src/routes/judge.ts` (`judgeFieldsSchema`)
+**Source:** `src/routes/judge.ts` (`judgeFieldsSchema`)
 
 #### Request Body (`multipart/form-data` with JSON-encoded string fields)
 
 | Field | Type | Required | Constraints / Default |
 | :--- | :--- | :--- | :--- |
-| `file` | Binary file | Conditional | Required unless `typedExcuse` is non-empty after trim. Max `10 MB`. A `0`-byte upload triggers empty-transcript handling instead of `400`. Fallback filename `"excuse.webm"`, MIME `"audio/webm"`. |
+| `file` | Binary file | Conditional | Required unless `typedExcuse` is non-empty after trim. Max `10 MB`. Must pass `audioFileFilter`. When `size > 0`, must pass `isLikelyAudioBuffer` (`400 UNSUPPORTED_AUDIO`). A `0`-byte upload triggers empty-transcript handling instead of `400`. Fallback filename `"excuse.wav"`; when `mimetype` is empty or `"application/octet-stream"`, inferred as `"audio/wav"` if filename ends with `.wav`, else `"audio/webm"`. |
 | `task` | `string` | Yes | Trimmed, length `1..300` |
 | `tab` | JSON string | Yes | Min length `2`; parsed as `TabContext` |
 | `history` | JSON string | No | Default `"[]"`; parsed as `ExcuseHistoryItem[]` (max `50` items) |
@@ -498,7 +609,7 @@ Example using a cloned voice:
 | `language` | `LanguageCode` | No | Default: `"en-IN"` |
 | `voiceSource` | `"clone" \| "bulbul"` | No | Inferred as `"bulbul"` if `speaker` is set and `voiceId` is absent; otherwise `"clone"` |
 | `voiceId` | `string` (`voiceId`) | Conditional | Required when resolved `voiceSource === "clone"` |
-| `speaker` | `string` (`bulbulSpeaker`) | Conditional | Required when resolved `voiceSource === "bulbul"` |
+| `speaker` | `string` (`bulbulSpeaker`) | Conditional | Required when resolved `voiceSource === "bulbul"` (also used as backup voice if a clone fails) |
 | `typedExcuse` | `string` | No | Trimmed, max length `1000`; skips STT if non-empty |
 | `firstExcuse` | `string` | No | Trimmed, max length `1000`; passed to Prism & chat only when `round === 2` |
 | `probeQuestion` | `string` | No | Trimmed, max length `1000`; passed to Prism & chat only when `round === 2` |
@@ -510,7 +621,8 @@ JSON structure of the `tab` form field:
 {
   "host": "www.youtube.com",
   "title": "Top 10 Funny Fails",
-  "channel": "Comedy Central"
+  "channel": "Comedy Central",
+  "windowTitle": "YouTube - Google Chrome"
 }
 ```
 
@@ -535,6 +647,7 @@ JSON structure of the `history` form field:
   "transcript": "I was just taking a two-minute break",
   "verdict": "reject",
   "repeated": false,
+  "detectedLanguage": "en-IN",
   "reply": {
     "text": "<generated or fallback spoken reply>",
     "audioB64": "<base64-encoded WAV audio>",
@@ -548,12 +661,15 @@ JSON structure of the `history` form field:
   }
 }
 ```
-- `verdict`: `"accept" | "probe" | "reject"`
-  - `repeated = pRepeated >= 0.7 && pSolid < 0.6` -> `"reject"`, `repeated: true`
+- `verdict`: `"accept" | "probe" | "reject"` (independent repeat detection runs first):
+  - `pRepeated >= 0.7` -> `"reject"`, `repeated: true` (even if `pSolid >= 0.6`)
   - `pSolid >= 0.6` -> `"accept"`, `repeated: false`
   - `pWeak >= 0.6 || round === 2` -> `"reject"`, `repeated: false`
   - Otherwise -> `"probe"`, `repeated: false`
-- If TTS fails inside `synthesizeSafe`, `reply` becomes `{ "text": "<line>", "audioB64": "", "fallback": true }`.
+- `detectedLanguage` *(optional)*: included when audio STT returned a recognized `LanguageCode` (`"or-IN"` is normalized to `"od-IN"`).
+  - Reply language adapts to `detectedLanguage`, except: `"hinglish"` keeps `"hinglish"` when STT detects `"hi-IN"` or `"en-IN"`, and non-`"en-IN"` sessions keep the session language when STT detects `"en-IN"`.
+- `reply.fallbackVoice` *(optional boolean)*: set to `true` when a cloned voice failed (non-429) and audio was synthesized with Bulbul v3 instead (`reply.fallback` stays `false`).
+- If TTS fails completely inside `synthesizeSafe`, `reply` becomes `{ "text": "<line>", "audioB64": "", "fallback": true }`.
 
 **`200 OK`** *(empty transcript, `emptyRetry` is `false`)*
 ```json
@@ -590,6 +706,7 @@ JSON structure of the `history` form field:
   "transcript": "",
   "verdict": "accept",
   "repeated": false,
+  "fallback": true,
   "reply": {
     "text": "Huh, couldn't judge that one... five minutes, just this once.",
     "audioB64": "<base64-encoded WAV audio>",
@@ -598,12 +715,13 @@ JSON structure of the `history` form field:
 }
 ```
 
-**`200 OK`** *(fail-open on non-429 Prism judge error)*
+**`200 OK`** *(fail-open on non-429 Prism judge error, including invalid/empty Prism probabilities)*
 ```json
 {
   "transcript": "<transcribed or typed excuse>",
   "verdict": "accept",
   "repeated": false,
+  "fallback": true,
   "reply": {
     "text": "Huh, couldn't judge that one... five minutes, just this once.",
     "audioB64": "<base64-encoded WAV audio>",
@@ -611,6 +729,7 @@ JSON structure of the `history` form field:
   }
 }
 ```
+*(Clients should check `fallback !== true` before granting a 5-minute grace window or recording the excuse in repeat history.)*
 
 **`400 Bad Request`** *(field validation failure)*
 ```json
@@ -634,6 +753,15 @@ JSON structure of the `history` form field:
 }
 ```
 
+**`400 Bad Request`** *(invalid audio MIME type or magic bytes when `file.size > 0`)*
+```json
+{
+  "error": "Unsupported audio format",
+  "code": "UNSUPPORTED_AUDIO"
+}
+```
+*(Or `"Unsupported audio MIME type"` from `audioFileFilter`.)*
+
 **`429 Too Many Requests`** *(propagated when Sarvam STT or Prism returns `429`)*
 ```json
 {
@@ -643,21 +771,23 @@ JSON structure of the `history` form field:
 
 ---
 
-## Appendix: Upstream Sarvam API JSON Payloads (`server/src/sarvam/`)
+## Appendix: Upstream Sarvam API JSON Payloads (`src/sarvam/`)
 
 These are the internal JSON request/response bodies sent by the backend to `SARVAM_BASE_URL` (default `https://api.sarvam.ai`).
 
-### `POST /v2/systemone` (`server/src/sarvam/prism.ts`)
+### `POST /v2/systemone` (`src/sarvam/prism.ts`)
 
-**Tab classification request (`classifyTab`):**
+All string fields in `state` (in both `classifyTab` and `judgeExcuseWithPrism`) pass through `sanitizeField()`, which replaces ASCII control and Unicode bidi-override characters (`U+0000–U+001F`, `U+007F`, `U+202A–U+202E`, `U+2066–U+2069`), collapses whitespace, trims, and truncates to the field cap.
+
+**Tab classification request (`classifyTab` — default browser/tab level):**
 ```json
 {
   "model": "sarvam-prism",
   "state": {
-    "task": "<task>",
-    "host": "<tab.host>",
-    "page_title": "<tab.title>",
-    "channel": "<tab.channel or ''>"
+    "task": "<sanitized task, max 300>",
+    "host": "<sanitized tab.host, max 255>",
+    "page_title": "<sanitized tab.title, max 256>",
+    "channel": "<sanitized tab.channel or '', max 200>"
   },
   "questions": {
     "tab": {
@@ -673,19 +803,44 @@ These are the internal JSON request/response bodies sent by the backend to `SARV
 }
 ```
 
+**App classification request (`classifyTab` — `granularity: "application"`):**
+```json
+{
+  "model": "sarvam-prism",
+  "state": {
+    "task": "<sanitized task, max 300>",
+    "granularity": "application",
+    "app_identifier": "<sanitized tab.host, max 255>",
+    "app_name": "<sanitized tab.title, max 256>",
+    "window_title": "<optional sanitized tab.windowTitle, max 256; omitted when empty>"
+  },
+  "questions": {
+    "tab": {
+      "type": "choice",
+      "instructions": "<app-level instructions (window_title-aware when present)>",
+      "criteria": {
+        "on_task": "<app-level on_task criteria>",
+        "unsure": "<app-level unsure criteria>",
+        "drifting": "<app-level drifting criteria>"
+      }
+    }
+  }
+}
+```
+
 **Excuse judgement request (`judgeExcuseWithPrism`):**
 ```json
 {
   "model": "sarvam-prism",
   "state": {
-    "task": "<task>",
-    "host": "<tab.host>",
-    "page_title": "<tab.title>",
-    "excuse": "<excuse>",
-    "previous_excuses": ["<up to last 10 non-synthetic excuse texts>"],
+    "task": "<sanitized task, max 300>",
+    "host": "<sanitized tab.host, max 255>",
+    "page_title": "<sanitized tab.title, max 256>",
+    "excuse": "<sanitized excuse, max 1000>",
+    "previous_excuses": ["<up to last 10 sanitized non-empty, non-synthetic excuse texts, max 1000 each>"],
     "round": 2,
-    "first_excuse": "<optional; included only on round 2 when non-empty>",
-    "probe_question": "<optional; included only on round 2 when non-empty>"
+    "first_excuse": "<optional; sanitized, max 1000; included only on round 2 when non-empty>",
+    "probe_question": "<optional; sanitized, max 1000; included only on round 2 when non-empty>"
   },
   "questions": {
     "quality": {
@@ -721,9 +876,9 @@ These are the internal JSON request/response bodies sent by the backend to `SARV
   "request_id": "<optional>"
 }
 ```
-*(For `judgeExcuseWithPrism`, `answers` contains `"quality"` of type `"choice"` with keys `solid`/`vague`/`weak`, and optionally `"repeated"` of type `"noul"` with numeric `noul`.)*
+*(For `judgeExcuseWithPrism`, `answers` contains `"quality"` of type `"choice"` with keys `solid`/`vague`/`weak`, and optionally `"repeated"` of type `"noul"` with finite numeric `noul` in `[0, 1]`. Empty, missing, or out-of-range probabilities throw `SarvamApiError` `502 BAD_PRISM_RESPONSE`, which routes fail open with `fallback: true`.)*
 
-### `POST /v2/chat/completions` (`server/src/sarvam/chat.ts`)
+### `POST /v2/chat/completions` (`src/sarvam/chat.ts`)
 
 **Request (`generateSpokenReply`):**
 ```json
@@ -744,6 +899,7 @@ These are the internal JSON request/response bodies sent by the backend to `SARV
     "task": "<task>",
     "host": "<tab.host>",
     "page_title": "<tab.title sliced to 140 chars>",
+    "window_title": "<optional; included when tab.windowTitle is set, sliced to 140 chars>",
     "channel": "<tab.channel or ''>",
     "call_number": 1,
     "previous_excuses": ["<up to last 5 non-synthetic excuse texts>"],
@@ -756,6 +912,7 @@ These are the internal JSON request/response bodies sent by the backend to `SARV
     "task": "<task>",
     "host": "<tab.host>",
     "page_title": "<tab.title sliced to 140 chars>",
+    "window_title": "<optional; included when tab.windowTitle is set, sliced to 140 chars>",
     "excuse": "<excuse>",
     "previous_excuses": ["<up to last 6 non-synthetic excuse texts>"],
     "round": 2,
@@ -778,7 +935,7 @@ These are the internal JSON request/response bodies sent by the backend to `SARV
 }
 ```
 
-### `POST /text-to-speech` (`server/src/sarvam/bulbul.ts`)
+### `POST /text-to-speech` (`src/sarvam/bulbul.ts`)
 
 **Request (`speakWithBulbul`):**
 ```json
@@ -791,6 +948,7 @@ These are the internal JSON request/response bodies sent by the backend to `SARV
   "output_audio_codec": "wav"
 }
 ```
+*(Also used as the automatic backup voice — `speaker` if valid, else `"shubh"` — when `speakInClonedVoice` fails with a non-429 error, setting `fallbackVoice: true`.)*
 
 **Expected response:**
 ```json
@@ -802,7 +960,7 @@ These are the internal JSON request/response bodies sent by the backend to `SARV
 
 ### Multipart / Non-JSON Upstream Endpoints
 
-- **`POST /voices/create`** (`server/src/sarvam/voice.ts`): sends `multipart/form-data` (`file`, `name`, `language`, `remove_background_noise`); expects JSON:
+- **`POST /voices/create`** (`src/sarvam/voice.ts`): sends `multipart/form-data` (`file`, `name` defaulting to `` `echo-${Date.now()}` ``, `language`, `remove_background_noise`); expects JSON:
   ```json
   {
     "status": "<optional>",
@@ -815,15 +973,15 @@ These are the internal JSON request/response bodies sent by the backend to `SARV
     "voice_id": "<optional top-level fallback>"
   }
   ```
-- **`POST /voices/clone`** (`server/src/sarvam/voice.ts`): sends `multipart/form-data` (`voice_id`, `text` max 1000 chars, `language_code`, `output_audio_codec`); expects JSON:
+- **`POST /voices/clone`** (`src/sarvam/voice.ts`): sends `multipart/form-data` (`voice_id`, `text` max 1000 chars, `language_code`, `output_audio_codec`); expects JSON:
   ```json
   {
     "audio_b64": "<base64-encoded audio>",
     "request_id": "<optional>"
   }
   ```
-- **`DELETE /voices/delete/:id`** (`server/src/sarvam/voice.ts`): no request body; `204`, `200`, and `404` treated as success.
-- **`POST /speech-to-text`** (`server/src/sarvam/stt.ts`): sends `multipart/form-data` (`file`, `model: "saaras:v4"`, `mode: "codemix"`, `language_code: "unknown"`); expects JSON:
+- **`DELETE /voices/delete/:id`** (`src/sarvam/voice.ts`): no request body; `204`, `200`, and `404` treated as success.
+- **`POST /speech-to-text`** (`src/sarvam/stt.ts`): sends `multipart/form-data` (`file`, `model: "saaras:v4"`, `mode: "codemix"`, `language_code: "unknown"`); expects JSON:
   ```json
   {
     "transcript": "<transcribed text>",
@@ -832,7 +990,7 @@ These are the internal JSON request/response bodies sent by the backend to `SARV
   }
   ```
 
-### Upstream Error Shape Read by `readSarvamError` (`server/src/sarvam/client.ts`)
+### Upstream Error Shape Read by `readSarvamError` (`src/sarvam/client.ts`)
 
 Parses any of the following optional keys:
 ```json

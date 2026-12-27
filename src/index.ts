@@ -50,9 +50,21 @@ app.use((req, res, next) => {
   next();
 });
 
+// Rate limit per IP (runs before auth so unauthenticated 401 requests are also rate-limited)
+app.use(
+  "/api",
+  rateLimit({
+    windowMs: CONFIG.rateLimitWindowMs,
+    max: CONFIG.rateLimitMaxRequests,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "Too many requests" },
+  })
+);
+
 // Optional bearer auth when ECHO_API_TOKEN is configured in .env.
 app.use("/api", (req, res, next) => {
-  if (!CONFIG.apiToken || req.path === "/health") {
+  if (!CONFIG.apiToken || /^\/health\/?$/i.test(req.path)) {
     next();
     return;
   }
@@ -70,18 +82,6 @@ app.use("/api", (req, res, next) => {
   }
   next();
 });
-
-// Rate limit per IP
-app.use(
-  "/api",
-  rateLimit({
-    windowMs: CONFIG.rateLimitWindowMs,
-    max: CONFIG.rateLimitMaxRequests,
-    standardHeaders: true,
-    legacyHeaders: false,
-    message: { error: "Too many requests" },
-  })
-);
 
 app.use(express.json({ limit: "256kb" }));
 
@@ -130,7 +130,7 @@ app.listen(CONFIG.port, CONFIG.host, () => {
   );
   if (!CONFIG.extensionOrigin) {
     console.warn(
-      "[echo-server] EXTENSION_ORIGIN is not set; allowing any chrome-extension:// origin. Set EXTENSION_ORIGIN in server/.env to lock down access."
+      "[echo-server] EXTENSION_ORIGIN is not set; allowing any chrome-extension:// origin. Set EXTENSION_ORIGIN in .env to lock down access."
     );
   }
 });
