@@ -17,6 +17,10 @@ export const CONFIG = {
   sarvamBaseUrl: (process.env.SARVAM_BASE_URL || "https://api.sarvam.ai").replace(/\/+$/, ""),
   extensionOrigin: process.env.EXTENSION_ORIGIN || "",
   apiToken: process.env.ECHO_API_TOKEN?.trim() || "",
+  databaseUrl: process.env.DATABASE_URL?.trim() || "",
+  databaseSslCa: process.env.DATABASE_SSL_CA?.trim() || "",
+  supabaseUrl: (process.env.SUPABASE_URL || "").trim().replace(/\/+$/, ""),
+  supabaseAnonKey: process.env.SUPABASE_ANON_KEY?.trim() || "",
   trustProxy: parseTrustProxy(),
 
   // Model IDs (verified against Sarvam API docs 2026-12-24)
@@ -45,6 +49,7 @@ export const CONFIG = {
     voiceCreate: 25000,
     voiceDelete: 10000,
     judgePrism: 5000,
+    supabase: 5000,
   },
 
   // Upload and safety limits
@@ -64,4 +69,12 @@ export function getSarvamApiKey(): string {
 export function isSarvamConfigured(): boolean {
   const key = process.env.SARVAM_API_KEY?.trim();
   return Boolean(key && key !== "your_sarvam_api_key_here");
+}
+
+export function isSupabaseAuthConfigured(): boolean {
+  return Boolean(CONFIG.supabaseUrl && CONFIG.supabaseAnonKey);
+}
+
+export function isSupabaseConfigured(): boolean {
+  return Boolean(CONFIG.databaseUrl && isSupabaseAuthConfigured());
 }

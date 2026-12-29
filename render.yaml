@@ -15,6 +15,12 @@ services:
         value: "1"
       - key: SARVAM_API_KEY
         sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
       # Optional: set in Render dashboard Environment tab if needed:
       # - EXTENSION_ORIGIN=chrome-extension://<your_extension_id>
       # - ECHO_API_TOKEN=<long_random_secret> (leave unset while Chrome extension sends no Bearer header)
