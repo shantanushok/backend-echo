@@ -576,6 +576,9 @@ describe("Supabase auth and sync routes", () => {
           PORT: String(port),
           ECHO_API_TOKEN: "secret-case-token",
           EXTENSION_ORIGIN: "",
+          DATABASE_URL: "",
+          SUPABASE_URL: "",
+          SUPABASE_ANON_KEY: "",
         },
         stdio: ["ignore", "pipe", "pipe"],
       }
@@ -601,6 +604,18 @@ describe("Supabase auth and sync routes", () => {
         body: JSON.stringify({}),
       });
       assert.equal(authOrigin.status, 403);
+
+      const extAuthPreflight = await fetch(`${url}/api/auth/login`, {
+        method: "OPTIONS",
+        headers: { Origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      });
+      assert.equal(extAuthPreflight.status, 204);
+
+      const extSyncPreflight = await fetch(`${url}/api/sync/state`, {
+        method: "OPTIONS",
+        headers: { Origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      });
+      assert.equal(extSyncPreflight.status, 204);
 
       // Case-insensitive /api/Auth and /api/Sync bypass ECHO_API_TOKEN (503 when unconfigured, not 401).
       const mixedAuth = await fetch(`${url}/api/Auth/login`, { method: "POST" });

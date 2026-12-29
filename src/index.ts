@@ -64,8 +64,8 @@ app.use((req, res, next) => {
 
     const allowOrigin = CONFIG.extensionOrigin
       ? origin === CONFIG.extensionOrigin
-      : !isAccountOrSyncRoute &&
-        (isExtensionOrigin || (isLocalhostOrigin && !isMutatingVoiceRoute));
+      : isExtensionOrigin ||
+        (!isAccountOrSyncRoute && isLocalhostOrigin && !isMutatingVoiceRoute);
 
     if (!allowOrigin) {
       res.status(403).json({ error: "Origin not allowed" });
